@@ -25,6 +25,7 @@ rejection reasons; omit credentials and unrelated personal details.
 3. Run `python3 scripts/catalog.py query PATH --query "target capabilities project goal"`.
    Default: return at most 5 matching records and at most 12000 characters of record data.
    Ranking is deterministic lexical matching, not exhaustive semantic search.
+   A match too large for the remaining character budget is skipped, not returned.
 4. Inspect the matched records; verify at most 3 relevant prior tools' material
    capability claims against current primary sources by default. The current
    target still requires its normal inspection.

@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import re
+import sys
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
@@ -21,8 +22,22 @@ def canonical(url):
         path = "/" + "/".join(parts[:2]).removesuffix(".git").lower()
     return "https://" + p.netloc.lower() + path
 
+def read_json(path):
+    # utf-8-sig also accepts the byte-order mark some Windows tools add.
+    return json.loads(Path(path).read_text(encoding="utf-8-sig"))
+
+def text_values(value):
+    """Yield the text inside a field, without the names of any nested keys."""
+    if isinstance(value, dict):
+        value = list(value.values())
+    if isinstance(value, list):
+        for item in value:
+            yield from text_values(item)
+    elif value is not None:
+        yield str(value)
+
 def load(path):
-    data = json.loads(Path(path).read_text())
+    data = read_json(path)
     if data.get("schema_version") != 1 or not isinstance(data.get("entries"), list):
         raise ValueError("Unsupported catalog schema")
     seen = set()
@@ -40,18 +55,20 @@ def query(data, words, limit=5, expanded=False):
     terms = set(re.findall(r"[a-z0-9]+", words.lower()))
     matches = []
     for row in data["entries"]:
-        searchable = json.dumps({k: row.get(k) for k in
-            ("name", "url", "tags", "capabilities", "interfaces", "project_relevance", "inferred_ideas")}).lower()
+        searchable = " ".join(text_values([row.get(k) for k in
+            ("name", "url", "tags", "capabilities", "interfaces", "project_relevance", "inferred_ideas")])).lower()
         tokens = set(re.findall(r"[a-z0-9]+", searchable))
         score = len(terms & tokens)
         if score:
             matches.append((score, row))
     matches.sort(key=lambda item: (-item[0], item[1]["url"]))
     selected, used = [], 0
-    for score, row in matches[:limit]:
+    for score, row in matches:
+        if len(selected) == limit:
+            break
         size = len(json.dumps(row, ensure_ascii=False))
         if used + size > budget:
-            break
+            continue  # skip only this record; smaller matches may still fit
         selected.append({"score": score, "record": row})
         used += size
     return {"catalog_entries": len(data["entries"]), "matching_entries": len(matches),
@@ -77,7 +94,7 @@ def save(path, data):
     path = Path(path)
     fd, temporary = tempfile.mkstemp(dir=path.parent, prefix=".catalog-")
     try:
-        with os.fdopen(fd, "w") as stream:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
             json.dump(data, stream, indent=2, ensure_ascii=False)
             stream.write("\n")
         os.replace(temporary, path)
@@ -94,13 +111,14 @@ def main():
     parser.add_argument("--expanded", action="store_true")
     parser.add_argument("--record")
     args = parser.parse_args()
+    sys.stdout.reconfigure(encoding="utf-8")
     data = load(args.path)
     if args.action == "query":
         result = query(data, args.query, args.limit, args.expanded)
     elif args.action == "upsert":
         if not args.record:
             parser.error("upsert requires --record")
-        save(args.path, upsert(data, json.loads(Path(args.record).read_text())))
+        save(args.path, upsert(data, read_json(args.record)))
         result = {"saved_locally": True, "durable_writeback_required": True}
     else:
         result = {"valid": True, "entries": len(data["entries"])}
